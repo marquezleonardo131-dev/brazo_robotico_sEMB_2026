@@ -6,77 +6,288 @@
 #include "freertos/task.h"
 
 // ==========================================
-// SIMULACION DEL JOYSTICK
+// CONFIGURACION DEL CONTROL MANUAL
 // ==========================================
 
-void tareaJoystickSimulado(void* parametro)
+const int PASO_ANGULO = 1;
+
+// Posiciones HOME previamente comprobadas
+const int posicionesHome[TOTAL_SERVOS] = {
+    60,  // Base
+    60,  // Hombro
+    60,  // Codo
+    60,  // Muneca
+    60,  // Giro
+    60   // Pinza
+};
+
+// Limites individuales de movimiento
+const int limitesMin[TOTAL_SERVOS] = {
+    0, 0, 0, 0, 0, 0
+};
+
+const int limitesMax[TOTAL_SERVOS] = {
+    120, 120, 120, 120, 120, 120
+};
+
+// Posiciones solicitadas
+int posiciones[TOTAL_SERVOS];
+
+// Servo seleccionado inicialmente
+Articulacion seleccionado = BASE;
+
+const char* nombres[TOTAL_SERVOS] = {
+    "BASE",
+    "HOMBRO",
+    "CODO",
+    "MUNECA",
+    "GIRO",
+    "PINZA"
+};
+
+// ==========================================
+// MOSTRAR MENU
+// ==========================================
+
+void mostrarMenu()
 {
-    vTaskDelay(pdMS_TO_TICKS(3000));
+    Serial.println();
+    Serial.println("============================");
+    Serial.println("CONTROL MANUAL DEL BRAZO");
+    Serial.println("============================");
 
-    Serial.println("PRUEBA BASE");
-    enviarAngulo(BASE, 65);
+    Serial.println("1 - BASE");
+    Serial.println("2 - HOMBRO");
+    Serial.println("3 - CODO");
+    Serial.println("4 - MUNECA");
+    Serial.println("5 - GIRO");
+    Serial.println("6 - PINZA");
 
-    vTaskDelay(pdMS_TO_TICKS(2000));
+    Serial.println("Flecha izquierda: -1 grado");
+    Serial.println("Flecha derecha:   +1 grado");
 
-    Serial.println("PRUEBA HOMBRO");
-    enviarAngulo(HOMBRO, 65);
+    Serial.println("A - Disminuir angulo");
+    Serial.println("D - Aumentar angulo");
 
-    vTaskDelay(pdMS_TO_TICKS(2000));
+    Serial.println("H - HOME del servo seleccionado");
+    Serial.println("S - Mostrar posiciones");
+    Serial.println("M - Mostrar menu");
 
-    Serial.println("PRUEBA CODO");
-    enviarAngulo(CODO, 55);
-
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    Serial.println("PRUEBA MUNECA");
-    enviarAngulo(MUNECA, 65);
-
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    Serial.println("PRUEBA GIRO");
-    enviarAngulo(GIRO, 55);
-
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    Serial.println("PRUEBA PINZA");
-    enviarAngulo(PINZA, 65);
-
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    Serial.println("REGRESANDO A HOME");
-
-    enviarAngulo(BASE, 60);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    enviarAngulo(HOMBRO, 60);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    enviarAngulo(CODO, 60);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    enviarAngulo(MUNECA, 60);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    enviarAngulo(GIRO, 60);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    enviarAngulo(PINZA, 60);
-    vTaskDelay(pdMS_TO_TICKS(2000));
-
-    Serial.println("PRUEBA FINALIZADA");
-    Serial.println("MANTENIENDO POSICION");
-
-    // Eliminar solamente la tarea de prueba
-    vTaskDelete(nullptr);
+    Serial.println("============================");
 }
+
+// ==========================================
+// MOSTRAR POSICIONES
+// ==========================================
+
+void mostrarPosiciones()
+{
+    Serial.println();
+    Serial.println("POSICIONES SOLICITADAS");
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        Serial.printf(
+            "%s: %d grados %s\n",
+            nombres[i],
+            posiciones[i],
+            i == seleccionado ? "<-- SELECCIONADO" : ""
+        );
+    }
+}
+
+// ==========================================
+// MOVER SERVO SELECCIONADO
+// ==========================================
+
+void moverSeleccionado(int incremento)
+{
+    int indice = static_cast<int>(seleccionado);
+
+    int objetivo = constrain(
+        posiciones[indice] + incremento,
+        limitesMin[indice],
+        limitesMax[indice]
+    );
+
+    if (enviarAngulo(seleccionado, objetivo))
+    {
+        posiciones[indice] = objetivo;
+
+        Serial.printf(
+            "%s | Objetivo: %d grados\n",
+            nombres[indice],
+            objetivo
+        );
+    }
+    else
+    {
+        Serial.println("ERROR ENVIANDO COMANDO");
+    }
+}
+
+// ==========================================
+// REGRESAR A HOME
+// ==========================================
+
+void regresarHome()
+{
+    int indice = static_cast<int>(seleccionado);
+
+    if (enviarAngulo(
+        seleccionado,
+        posicionesHome[indice]
+    ))
+    {
+        posiciones[indice] = posicionesHome[indice];
+
+        Serial.printf(
+            "%s | HOME: %d grados\n",
+            nombres[indice],
+            posiciones[indice]
+        );
+    }
+}
+
+// ==========================================
+// PROCESAR TECLAS
+// ==========================================
+
+void procesarTecla(char tecla)
+{
+    // Seleccionar servo del 1 al 6
+    if (tecla >= '1' && tecla <= '6')
+    {
+        seleccionado =
+            static_cast<Articulacion>(tecla - '1');
+
+        Serial.printf(
+            "SERVO SELECCIONADO: %s | %d grados\n",
+            nombres[seleccionado],
+            posiciones[seleccionado]
+        );
+
+        return;
+    }
+
+    switch (tecla)
+    {
+        case 'a':
+        case 'A':
+            moverSeleccionado(-PASO_ANGULO);
+            break;
+
+        case 'd':
+        case 'D':
+            moverSeleccionado(PASO_ANGULO);
+            break;
+
+        case 'h':
+        case 'H':
+            regresarHome();
+            break;
+
+        case 's':
+        case 'S':
+            mostrarPosiciones();
+            break;
+
+        case 'm':
+        case 'M':
+            mostrarMenu();
+            break;
+
+        default:
+            break;
+    }
+}
+
+// ==========================================
+// TAREA DE RECEPCION DEL TECLADO
+// ==========================================
+
+void tareaTeclado(void* parametro)
+{
+    int estado = 0;
+
+    unsigned long ultimoCaracter = 0;
+
+    for (;;)
+    {
+        // Reiniciar secuencia incompleta
+        if (estado != 0 &&
+            millis() - ultimoCaracter > 200)
+        {
+            estado = 0;
+        }
+
+        while (Serial.available() > 0)
+        {
+            char tecla = Serial.read();
+
+            ultimoCaracter = millis();
+
+            // Inicio de secuencia de flecha
+            if (tecla == 27)
+            {
+                estado = 1;
+                continue;
+            }
+
+            // Segundo caracter de la secuencia
+            if (estado == 1)
+            {
+                if (tecla == '[' || tecla == 'O')
+                {
+                    estado = 2;
+                }
+                else
+                {
+                    estado = 0;
+                }
+
+                continue;
+            }
+
+            // Identificar flecha
+            if (estado == 2)
+            {
+                if (tecla == 'D')
+                {
+                    // Flecha izquierda
+                    moverSeleccionado(-PASO_ANGULO);
+                }
+                else if (tecla == 'C')
+                {
+                    // Flecha derecha
+                    moverSeleccionado(PASO_ANGULO);
+                }
+
+                estado = 0;
+                continue;
+            }
+
+            procesarTecla(tecla);
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+// ==========================================
+// CONFIGURACION INICIAL
+// ==========================================
 
 void setup()
 {
     Serial.begin(115200);
 
-    Serial.println("========================");
     Serial.println("BRAZO ROBOTICO FREERTOS");
-    Serial.println("========================");
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        posiciones[i] = posicionesHome[i];
+    }
 
     if (!iniciarBrazo())
     {
@@ -84,18 +295,27 @@ void setup()
         return;
     }
 
-    if (xTaskCreate(
-        tareaJoystickSimulado,
-        "JOYSTICK_SIM",
+    mostrarMenu();
+    mostrarPosiciones();
+
+    BaseType_t resultado = xTaskCreate(
+        tareaTeclado,
+        "TECLADO",
         4096,
         nullptr,
         1,
         nullptr
-    ) != pdPASS)
+    );
+
+    if (resultado != pdPASS)
     {
-        Serial.println("ERROR CREANDO PRUEBA");
+        Serial.println("ERROR CREANDO TAREA TECLADO");
     }
 }
+
+// ==========================================
+// PROGRAMA PRINCIPAL
+// ==========================================
 
 void loop()
 {
