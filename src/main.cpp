@@ -401,6 +401,8 @@ void setup()
     Serial.println("ERROR INICIANDO RUTINAS");
     return;
     }
+    // Recuperar rutina almacenada permanentemente
+    cargarRutinaNVS();
     mostrarMenu();
     mostrarPosiciones();
 

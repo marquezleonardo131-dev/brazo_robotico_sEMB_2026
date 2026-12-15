@@ -27,4 +27,7 @@ bool estaReproduciendo();
 // Consultar rutina
 void mostrarRutina();
 
+// Almacenamiento no volatil NVS
+bool guardarRutinaNVS();
+bool cargarRutinaNVS();
 #endif

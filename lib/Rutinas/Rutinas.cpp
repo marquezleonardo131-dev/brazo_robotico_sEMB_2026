@@ -5,6 +5,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 
+#include <Preferences.h>
 // ==========================================
 // CONFIGURACION
 // ==========================================
@@ -39,6 +40,17 @@ static bool preparando = false;
 static TaskHandle_t handleRutinas = nullptr;
 static SemaphoreHandle_t mutexRutinas = nullptr;
 
+// ==========================================
+// CONFIGURACION NVS
+// ==========================================
+
+static constexpr char ESPACIO_NVS[] = "brazo";
+static constexpr char CLAVE_RUTINA[] = "rutina_v1";
+
+static_assert(
+    sizeof(Movimiento) == 16,
+    "Tamano inesperado de Movimiento"
+);
 // ==========================================
 // REGISTRAR MOVIMIENTO
 // ==========================================
@@ -282,29 +294,43 @@ static void tareaRutinas(void* parametro)
 {
     TickType_t tiempoAnterior = xTaskGetTickCount();
 
-    for (;;)
+    
+for (;;)
+{
+    vTaskDelayUntil(
+        &tiempoAnterior,
+        pdMS_TO_TICKS(INTERVALO_TAREA)
+    );
+
+    bool guardarAutomaticamente = false;
+
+    xSemaphoreTake(
+        mutexRutinas,
+        portMAX_DELAY
+    );
+
+    if (grabando)
     {
-        vTaskDelayUntil(
-            &tiempoAnterior,
-            pdMS_TO_TICKS(INTERVALO_TAREA)
-        );
+        procesarGrabacion();
 
-        xSemaphoreTake(
-            mutexRutinas,
-            portMAX_DELAY
-        );
-
-        if (grabando)
+        if (!grabando)
         {
-            procesarGrabacion();
+            guardarAutomaticamente = true;
         }
-        else if (reproduciendo)
-        {
-            procesarReproduccion();
-        }
-
-        xSemaphoreGive(mutexRutinas);
     }
+    else if (reproduciendo)
+    {
+        procesarReproduccion();
+    }
+
+    xSemaphoreGive(mutexRutinas);
+
+    if (guardarAutomaticamente)
+    {
+        guardarRutinaNVS();
+    }
+}
+
 }
 
 // ==========================================
@@ -434,6 +460,15 @@ bool detenerGrabacion()
 
     Serial.println("Rutina almacenada en RAM");
     Serial.println("========================");
+
+    if (!guardarRutinaNVS())
+    {
+    Serial.println(
+        "AVISO: Rutina conservada solamente en RAM"
+    );
+    }
+
+return true;
 
     return true;
 }
@@ -610,4 +645,196 @@ void mostrarRutina()
     xSemaphoreGive(mutexRutinas);
 
     Serial.println("FIN DE LA RUTINA");
+}
+
+// ==========================================
+// GUARDAR RUTINA EN NVS
+// ==========================================
+
+bool guardarRutinaNVS()
+{
+    if (mutexRutinas == nullptr)
+        return false;
+
+    xSemaphoreTake(mutexRutinas, portMAX_DELAY);
+
+    if (grabando ||
+        reproduciendo ||
+        cantidadMovimientos < 2)
+    {
+        xSemaphoreGive(mutexRutinas);
+        return false;
+    }
+
+    Preferences preferencias;
+
+    if (!preferencias.begin(ESPACIO_NVS, false))
+    {
+        xSemaphoreGive(mutexRutinas);
+
+        Serial.println("ERROR ABRIENDO NVS");
+
+        return false;
+    }
+
+    size_t bytes =
+        cantidadMovimientos * sizeof(Movimiento);
+
+    size_t escritos = preferencias.putBytes(
+        CLAVE_RUTINA,
+        rutina,
+        bytes
+    );
+
+    preferencias.end();
+
+    xSemaphoreGive(mutexRutinas);
+
+    if (escritos != bytes)
+    {
+        Serial.println("ERROR GUARDANDO RUTINA EN NVS");
+
+        return false;
+    }
+
+    Serial.println("========================");
+    Serial.println("RUTINA GUARDADA EN NVS");
+
+    Serial.printf(
+        "Bytes almacenados: %u\n",
+        static_cast<unsigned>(escritos)
+    );
+
+    Serial.println("========================");
+
+    return true;
+}
+
+// ==========================================
+// RECUPERAR RUTINA DESDE NVS
+// ==========================================
+
+bool cargarRutinaNVS()
+{
+    if (mutexRutinas == nullptr)
+        return false;
+
+    xSemaphoreTake(mutexRutinas, portMAX_DELAY);
+
+    if (grabando || reproduciendo)
+    {
+        xSemaphoreGive(mutexRutinas);
+        return false;
+    }
+
+    Preferences preferencias;
+
+    if (!preferencias.begin(ESPACIO_NVS, true))
+    {
+        xSemaphoreGive(mutexRutinas);
+
+        Serial.println("NO HAY RUTINA GUARDADA");
+
+        return false;
+    }
+
+    size_t bytes = preferencias.getBytesLength(
+        CLAVE_RUTINA
+    );
+
+    if (bytes < 2 * sizeof(Movimiento) ||
+        bytes > sizeof(rutina) ||
+        bytes % sizeof(Movimiento) != 0)
+    {
+        preferencias.end();
+
+        xSemaphoreGive(mutexRutinas);
+
+        Serial.println("RUTINA INEXISTENTE O INVALIDA");
+
+        return false;
+    }
+
+    size_t leidos = preferencias.getBytes(
+        CLAVE_RUTINA,
+        rutina,
+        bytes
+    );
+
+    preferencias.end();
+
+    if (leidos != bytes)
+    {
+        cantidadMovimientos = 0;
+
+        xSemaphoreGive(mutexRutinas);
+
+        Serial.println("ERROR RECUPERANDO RUTINA");
+
+        return false;
+    }
+
+    uint32_t total = bytes / sizeof(Movimiento);
+
+    // Validar los datos recuperados
+    bool valida = true;
+
+    for (uint32_t i = 0; i < total; i++)
+    {
+        if (i > 0 &&
+            rutina[i].tiempo < rutina[i - 1].tiempo)
+        {
+            valida = false;
+        }
+
+        if (rutina[i].tiempo > DURACION_MAXIMA + 1000)
+        {
+            valida = false;
+        }
+
+        for (int j = 0; j < TOTAL_SERVOS; j++)
+        {
+            if (rutina[i].pwm[j] < 950 ||
+                rutina[i].pwm[j] > 2050)
+            {
+                valida = false;
+            }
+        }
+    }
+
+    if (!valida)
+    {
+        cantidadMovimientos = 0;
+
+        xSemaphoreGive(mutexRutinas);
+
+        Serial.println("DATOS DE RUTINA INVALIDOS");
+
+        return false;
+    }
+
+    cantidadMovimientos = total;
+
+    uint32_t duracion =
+        rutina[total - 1].tiempo;
+
+    xSemaphoreGive(mutexRutinas);
+
+    Serial.println("========================");
+    Serial.println("RUTINA RECUPERADA DESDE NVS");
+
+    Serial.printf(
+        "Registros: %lu\n",
+        static_cast<unsigned long>(total)
+    );
+
+    Serial.printf(
+        "Duracion: %.2f segundos\n",
+        duracion / 1000.0
+    );
+
+    Serial.println("Presiona P para reproducir");
+    Serial.println("========================");
+
+    return true;
 }
