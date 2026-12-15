@@ -1,551 +1,503 @@
 
 #include <Bluepad32.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/queue.h>
+#include <freertos/semphr.h>
 
 // ==================================================
-// 1. VARIABLES GLOBALES Y CONSTANTES
+// 1. CONSTANTES
 // ==================================================
 
-// Referencia al mando Xbox conectado.
-ControllerPtr mando = nullptr;
-
-// Mascaras de los botones superiores.
+const uint16_t MASK_A  = 0x0001;
+const uint16_t MASK_B  = 0x0002;
+const uint16_t MASK_X  = 0x0004;
+const uint16_t MASK_Y  = 0x0008;
 const uint16_t MASK_LB = 0x0010;
 const uint16_t MASK_RB = 0x0020;
 
-// Mascaras de la cruceta de Bluepad32.
-const uint8_t DPAD_ARRIBA    = 0x01;
-const uint8_t DPAD_ABAJO     = 0x02;
-const uint8_t DPAD_DERECHA   = 0x04;
-const uint8_t DPAD_IZQUIERDA = 0x08;
+const uint8_t ARRIBA    = 0x01;
+const uint8_t ABAJO     = 0x02;
+const uint8_t DERECHA   = 0x04;
+const uint8_t IZQUIERDA = 0x08;
 
-// Zonas muertas de joysticks y gatillos.
 const int ZONA_MUERTA = 100;
-const int ZONA_MUERTA_GATILLO = 50;
+const int ZONA_GATILLO = 50;
+const int NUM_SERVOS = 6;
 
-// Banderas del control hibrido.
-bool modoOrientacion = false;
-bool modoPrecision = false;
+const uint32_t TIMEOUT_MANDO = 500;
 
-float factorVelocidad = 1.0f;
-
-// Almacena el estado anterior de la cruceta.
-uint8_t crucetaAnterior = 0;
-
-// Permite esperar que se libere la cruceta
-// despues de conectar el mando.
-bool crucetaHabilitada = false;
+const TickType_t PERIODO_BT = pdMS_TO_TICKS(10);
+const TickType_t PERIODO_CONTROL = pdMS_TO_TICKS(20);
+const TickType_t PERIODO_SERIAL = pdMS_TO_TICKS(250);
 
 
 // ==================================================
-// 2. MAQUINA DE ESTADOS FINITOS (FSM)
+// 2. ESTRUCTURAS Y ESTADOS
 // ==================================================
 
-// Enumeracion de todos los estados posibles.
-enum EstadoSistema
-{
-    MANUAL,
-    AUTO_SELECCION,
-    AUTO_GRABACION,
-    AUTO_EJECUCION
+enum EstadoSistema{ MANUAL, AUTO_SELECCION, AUTO_GRABACION, AUTO_EJECUCION };
+
+struct DatosMando {
+    bool conectado;
+    bool errorEventos;
+
+    uint32_t sesion;
+    uint32_t ultimoReporte;
+
+    uint16_t botones;
+    uint8_t cruceta;
+
+    int LX, LY, RX, RY;
+    int LT, RT;
 };
 
-// Estado inicial del sistema.
-EstadoSistema estadoActual = MANUAL;
+// Flancos de subida de los botones y cruceta.
+struct EventoMando {
+    uint32_t sesion;
+    uint16_t botones;
+    uint8_t cruceta;
+};
+
+struct EstadoControl{
+    EstadoSistema modo;
+
+    bool conectado;
+    bool habilitado;
+    bool orientacion;
+    bool precision;
+
+    float velocidad[NUM_SERVOS];
+};
 
 
 // ==================================================
-// 3. CAMBIO DE ESTADO
+// 3. RECURSOS FREERTOS
 // ==================================================
 
-// Esta funcion centraliza las transiciones
-// entre los diferentes estados del sistema.
-void cambiarEstado(EstadoSistema nuevoEstado)
+QueueHandle_t colaMando;
+QueueHandle_t colaEventos;
+QueueHandle_t colaEstado;
+SemaphoreHandle_t mutexSerial;
+
+// Prototipos para los tipos personalizados.
+void controlManual(const DatosMando& datos, EstadoControl& salida);
+
+// Escritura serial protegida.
+void mensaje(const char* texto)
 {
-    // Si ya estamos en ese estado,
-    // no necesitamos realizar otra transicion.
-    if (estadoActual == nuevoEstado)
+    if (xSemaphoreTake(mutexSerial, 0) == pdTRUE)
     {
-        return;
+        Serial.println(texto);
+        xSemaphoreGive(mutexSerial);
     }
-
-    // Advertencia de parada simulada.
-    Serial.println("DETENER MOVIMIENTOS");
-
-    // Actualizar el estado del sistema.
-    estadoActual = nuevoEstado;
-
-    Serial.println("==============================");
-    Serial.println("CAMBIO DE ESTADO");
-
-    // Mostrar el nuevo estado seleccionado.
-    switch (estadoActual)
-    {
-        case MANUAL:
-            Serial.println("MODO MANUAL");
-            break;
-
-        case AUTO_SELECCION:
-            Serial.println("MODO AUTOMATICO");
-            Serial.println("IZQUIERDA: GRABACION");
-            Serial.println("DERECHA: EJECUCION");
-            break;
-
-        case AUTO_GRABACION:
-            Serial.println("MODO GRABACION");
-            Serial.println("Control hibrido habilitado");
-            break;
-
-        case AUTO_EJECUCION:
-            Serial.println("MODO EJECUCION");
-            Serial.println("Control manual deshabilitado");
-            Serial.println("Esperando rutina");
-            break;
-    }
-
-    Serial.println("==============================");
 }
 
-
 // ==================================================
-// 4. CONEXION BLUETOOTH
+// 4. TASK BLUETOOTH
 // ==================================================
 
-void mandoConectado(ControllerPtr ctl)
-{
-    // Aceptar solamente un mando de tipo gamepad.
-    if (mando != nullptr || !ctl->isGamepad())
-    {
-        return;
-    }
+// Variables utilizadas exclusivamente por Bluetooth.
+ControllerPtr mando = nullptr;
 
-    mando = ctl;
+uint32_t sesion = 0;
+bool errorEventos = false;
 
-    // Reiniciar las variables de navegacion.
-    crucetaAnterior = 0;
-    crucetaHabilitada = false;
-
-    Serial.println("MANDO CONECTADO");
-
-    Serial.printf("Modelo: %s\n",
-                  ctl->getModelName().c_str());
-
-    Serial.println("MODO MANUAL");
+void mandoConectado(ControllerPtr ctl){
+    if (mando == nullptr && ctl->isGamepad()) continue;
+        mando = ctl;
+        sesion++;
+        errorEventos = false;
 }
 
-
-// Funcion ejecutada al desconectar el mando.
-void mandoDesconectado(ControllerPtr ctl)
-{
-    // Ignorar desconexiones de otros dispositivos.
-    if (ctl != mando)
-    {
-        return;
-    }
-
-    mando = nullptr;
-
-    // Restablecer las banderas.
-    modoOrientacion = false;
-    modoPrecision = false;
-    factorVelocidad = 1.0f;
-
-    // Restablecer la navegacion.
-    crucetaAnterior = 0;
-    crucetaHabilitada = false;
-
-    // Cancelar cualquier modo automatico.
-    estadoActual = MANUAL;
-
-    Serial.println("MANDO DESCONECTADO");
-    Serial.println("DETENER TODOS LOS MOVIMIENTOS");
+void mandoDesconectado(ControllerPtr ctl){
+    if (ctl == mando) continue;
+        mando = nullptr;
+        sesion++;
+        errorEventos = false;
 }
 
+void TaskBluetooth(void* parametros){
+    BP32.setup(&mandoConectado, &mandoDesconectado);
+    BP32.enableVirtualDevice(false);
 
-// ==================================================
-// 5. LECTURA DE LA CRUCETA
-// ==================================================
+    DatosMando datos = {};
 
-void procesarCruceta()
-{
-    // Leer el estado actual de la cruceta.
-    uint8_t cruceta = mando->dpad();
+    uint16_t botonesAnteriores = 0;
+    uint8_t crucetaAnterior = 0;
 
-    // Despues de conectar el mando, esperar
-    // a que la cruceta este completamente liberada.
-    if (!crucetaHabilitada)
-    {
-        crucetaAnterior = cruceta;
+    uint32_t sesionAnterior = 0;
+    bool eventosHabilitados = false;
 
-        if (cruceta == 0)
-        {
-            crucetaHabilitada = true;
+    for (;;){
+        
+        bool nuevosDatos = BP32.update();
+
+        // Reiniciar los datos al cambiar de conexion.
+        if (sesion != sesionAnterior){
+            datos = {};
+            sesionAnterior = sesion;
+            eventosHabilitados = false;
+
+            botonesAnteriores = 0;
+            crucetaAnterior = 0;
         }
 
-        return;
-    }
+        datos.sesion = sesion;
 
-    // Detectar los bits que cambiaron de 0 a 1.
-    // Esto se conoce como flanco de subida.
-    uint8_t pulsados = cruceta & ~crucetaAnterior;
+        if (mando && mando->isConnected() && mando->hasData() && nuevosDatos){
+            // Lectura del mando.
+            datos.conectado = true;
+            datos.ultimoReporte = millis();
 
-    // Guardar el estado para la siguiente lectura.
-    crucetaAnterior = cruceta;
+            datos.botones = mando->buttons();
+            datos.cruceta = mando->dpad();
 
-    // Si no existe una nueva pulsacion,
-    // no realizamos ningun cambio de estado.
-    if (pulsados == 0)
-    {
-        return;
-    }
+            datos.LX = mando->axisX();
+            datos.LY = mando->axisY();
+            datos.RX = mando->axisRX();
+            datos.RY = mando->axisRY();
 
-    // Mostrar el valor hexadecimal para verificar
-    // experimentalmente las mascaras de la cruceta.
-    Serial.printf("Cruceta: 0x%02X\n", cruceta);
+            datos.LT = mando->brake();
+            datos.RT = mando->throttle();
 
-    // ABAJO tiene prioridad.
-    // Permite regresar al modo manual
-    // desde cualquier estado.
-    if (pulsados & DPAD_ABAJO)
-    {
-        cambiarEstado(MANUAL);
-        return;
-    }
+            // Detectar flancos de subida.
+            EventoMando evento = {};
 
-    // ARRIBA permite entrar al menu automatico.
-    if (cruceta == DPAD_ARRIBA)
-    {
-        cambiarEstado(AUTO_SELECCION);
-        return;
-    }
+            evento.sesion = sesion;
+            evento.botones = datos.botones & ~botonesAnteriores;
+            evento.cruceta = datos.cruceta & ~crucetaAnterior;
 
-    // Izquierda y derecha solamente funcionan
-    // cuando estamos en el menu automatico.
-    if (estadoActual == AUTO_SELECCION)
-    {
-        if (cruceta == DPAD_IZQUIERDA)
-        {
-            cambiarEstado(AUTO_GRABACION);
+            botonesAnteriores = datos.botones;
+            crucetaAnterior   = datos.cruceta;
+
+            // Esperar que los botones sean liberados.
+            if (!eventosHabilitados){
+                eventosHabilitados = datos.botones == 0 && datos.cruceta == 0;
+
+            } else if (!errorEventos && (evento.botones || evento.cruceta)){
+                if (xQueueSend(colaEventos, &evento, 0) != pdTRUE) errorEventos = true;
+            }
         }
-        else if (cruceta == DPAD_DERECHA)
-        {
-            cambiarEstado(AUTO_EJECUCION);
+
+        // Invalidar datos antiguos o desconectados.
+        if (!mando || !mando->isConnected() || millis() - datos.ultimoReporte >= TIMEOUT_MANDO) {
+            datos.conectado = false;
+            eventosHabilitados = false;
         }
+
+        datos.errorEventos = errorEventos;
+
+        xQueueOverwrite(colaMando, &datos);
+
+        vTaskDelay(PERIODO_BT);
     }
 }
 
 
 // ==================================================
-// 6. ZONA MUERTA
+// 5. TASK CONTROL
 // ==================================================
 
-int zonaMuerta(int valor)
-{
-    // Eliminar desplazamientos pequenos
-    // cercanos al centro del joystick.
-    if (abs(valor) <= ZONA_MUERTA)
-    {
-        return 0;
-    }
+// Convertir un joystick a velocidad de -100 a +100%.
+float calcularVelocidad(int eje, float factor){
+    if (abs(eje) <= ZONA_MUERTA) return 0;
 
-    return valor;
-}
+    int limite = eje < 0 ? 512 : 511;
 
-
-// ==================================================
-// 7. SIMULACION DE LOS SERVOMOTORES
-// ==================================================
-
-void moverServo(const char* nombre, int valor)
-{
-    // Aplicar la zona muerta.
-    valor = zonaMuerta(valor);
-
-    // Si el joystick esta en reposo,
-    // no solicitamos movimiento.
-    if (valor == 0)
-    {
-        return;
-    }
-
-    // Limite del joystick segun su direccion.
-    int limite = (valor < 0) ? 512 : 511;
-
-    // Convertir el desplazamiento en porcentaje.
-    float velocidad =
-        (abs(valor) - ZONA_MUERTA)
-        * 100.0f
-        / (limite - ZONA_MUERTA);
+    float velocidad = (abs(eje) - ZONA_MUERTA)
+                      * 100.0f / (limite - ZONA_MUERTA);
 
     velocidad = constrain(velocidad, 0.0f, 100.0f);
 
-    // Aplicar el factor de precision.
-    velocidad = velocidad * factorVelocidad;
-
-    Serial.print(nombre);
-
-    // Determinar la direccion solicitada.
-    if (valor > 0)
-    {
-        Serial.print(" | POSITIVO");
-    }
-    else
-    {
-        Serial.print(" | NEGATIVO");
-    }
-
-    Serial.printf(" | Velocidad: %.1f%%\n",
-                  velocidad);
+    return eje < 0 ? -velocidad * factor
+                   :  velocidad * factor;
 }
 
+// Control hibrido de las seis articulaciones.
+void controlManual(const DatosMando& datos, EstadoControl& salida){
+    salida.orientacion = datos.botones & MASK_LB;
+    salida.precision = datos.botones & MASK_RB;
 
-// ==================================================
-// 8. CONTROL INDEPENDIENTE DE LA PINZA
-// ==================================================
+    float factor = salida.precision ? 0.25f : 1.0f;
 
-void controlarPinza(int LT, int RT)
-{
-    // LT abre la pinza.
-    // RT cierra la pinza.
-    bool abrir = LT > ZONA_MUERTA_GATILLO;
-    bool cerrar = RT > ZONA_MUERTA_GATILLO;
-
-    // Evitar instrucciones contradictorias.
-    if (abrir && cerrar)
-    {
-        Serial.println("S6 PINZA | DETENIDA");
-        Serial.println("LT Y RT PRESIONADOS");
-        return;
+    if (salida.orientacion){
+        salida.velocidad[3] = calcularVelocidad(datos.LY, factor);
+        salida.velocidad[4] = calcularVelocidad(datos.RX, factor);
+    }
+    else{
+        salida.velocidad[0] = calcularVelocidad(datos.LX, factor);
+        salida.velocidad[1] = calcularVelocidad(datos.LY, factor);
+        salida.velocidad[2] = calcularVelocidad(datos.RY, factor);
     }
 
-    int intensidad = 0;
+    // Control independiente de la pinza.
+    bool abrir  = datos.LT > ZONA_GATILLO;
+    bool cerrar = datos.RT > ZONA_GATILLO;
 
-    if (abrir)
-    {
-        intensidad = LT;
-        Serial.print("S6 PINZA | ABRIR - SOLTAR");
+    if (abrir != cerrar){
+        int intensidad = abrir ? datos.LT : datos.RT;
+
+        float velocidad = (intensidad - ZONA_GATILLO)
+                          * 100.0f / (1023 - ZONA_GATILLO);
+
+        velocidad = constrain(velocidad, 0.0f, 100.0f);
+
+        salida.velocidad[5] = abrir ? velocidad * factor
+                                    : -velocidad * factor;
     }
-    else if (cerrar)
-    {
-        intensidad = RT;
-        Serial.print("S6 PINZA | CERRAR - SUJETAR");
-    }
-    else
-    {
-        return;
-    }
-
-    // Calcular velocidad proporcional.
-    float velocidad =
-        (intensidad - ZONA_MUERTA_GATILLO)
-        * 100.0f
-        / (1023 - ZONA_MUERTA_GATILLO);
-
-    velocidad = constrain(velocidad, 0.0f, 100.0f);
-
-    // RB tambien modifica la velocidad de la pinza.
-    velocidad = velocidad * factorVelocidad;
-
-    Serial.printf(" | Velocidad: %.1f%%\n",
-                  velocidad);
 }
 
+void TaskControl(void* parametros) {
+    EstadoSistema modo = MANUAL;
 
-// ==================================================
-// 9. CONTROL MANUAL HIBRIDO
-// ==================================================
+    uint32_t sesionAnterior = 0;
+    bool habilitado = false;
 
-void controlManual()
-{
-    // Leer los botones digitales.
-    uint16_t botones = mando->buttons();
+    for (;;) {
+        DatosMando datos = {};
+        EstadoControl salida = {};
+        EventoMando evento;
 
-    // LB selecciona las articulaciones.
-    modoOrientacion = (botones & MASK_LB) != 0;
+        xQueuePeek(colaMando, &datos, 0);
 
-    // RB modifica la velocidad.
-    modoPrecision = (botones & MASK_RB) != 0;
+        // Seguridad ante una nueva conexion.
+        if (datos.sesion != sesionAnterior){
+            sesionAnterior = datos.sesion;
+            modo = MANUAL;
+            habilitado = false;
+        }
 
-    factorVelocidad = modoPrecision ? 0.25f : 1.0f;
+        bool comunicacionValida =
+            datos.conectado && !datos.errorEventos &&
+            millis() - datos.ultimoReporte < TIMEOUT_MANDO;
 
-    // Leer los cuatro ejes analogicos.
-    int LX = mando->axisX();
-    int LY = mando->axisY();
-    int RX = mando->axisRX();
-    int RY = mando->axisRY();
+        if (!comunicacionValida){
+            modo = MANUAL;
+            habilitado = false;
 
-    // Leer los gatillos analogicos.
-    int LT = mando->brake();
-    int RT = mando->throttle();
+            xQueueReset(colaEventos);
+        } else {
+            // Habilitar solamente con controles neutrales.
+            if (!habilitado){
+                habilitado =
+                    abs(datos.LX) <= ZONA_MUERTA &&
+                    abs(datos.LY) <= ZONA_MUERTA &&
+                    abs(datos.RX) <= ZONA_MUERTA &&
+                    abs(datos.RY) <= ZONA_MUERTA &&
+                    datos.LT <= ZONA_GATILLO &&
+                    datos.RT <= ZONA_GATILLO;
+            }
 
-    Serial.printf("LB: %d | RB: %d | Factor: %.2f\n",
-                  modoOrientacion,
-                  modoPrecision,
-                  factorVelocidad);
+            // Regreso prioritario al modo manual.
+            if (datos.cruceta & ABAJO) {
+                if (modo != MANUAL)
+                    habilitado = false;
 
-    // Seleccionar las articulaciones.
-    if (modoOrientacion)
-    {
-        Serial.println("CONTROL: ORIENTACION");
+                modo = MANUAL;
+                xQueueReset(colaEventos);
+            } else {
+                // Procesar hasta cuatro eventos por ciclo.
+                for (int i = 0; i < 4; i++){
+                    if (xQueueReceive(colaEventos, &evento, 0) != pdTRUE) break;
+                    if (evento.sesion != datos.sesion) continue;
 
-        moverServo("S4 INCLINACION", LY);
-        moverServo("S5 ROTACION", RX);
-    }
-    else
-    {
-        Serial.println("CONTROL: POSICIONAMIENTO");
+                    EstadoSistema modoAnterior = modo;
 
-        moverServo("S1 BASE", LX);
-        moverServo("S2 HOMBRO", LY);
-        moverServo("S3 CODO", RY);
-    }
+                    // Navegacion entre estados.
+                    if (evento.cruceta & ABAJO) modo = MANUAL;
 
-    // La pinza funciona independientemente de LB.
-    controlarPinza(LT, RT);
-}
+                    else if (evento.cruceta == ARRIBA) modo = AUTO_SELECCION;
 
+                    else if (modo == AUTO_SELECCION)
+                    {
+                        if (evento.cruceta == IZQUIERDA)
+                            modo = AUTO_GRABACION;
+                        
+                        else if (evento.cruceta == DERECHA)
+                            modo = AUTO_EJECUCION;
+                    }
 
-// ==================================================
-// 10. MODO GRABACION
-// ==================================================
+                    // Eventos de grabacion.
+                    if (modo == AUTO_GRABACION)
+                    {
+                        if (evento.botones & MASK_A)
+                            mensaje("EVENTO: CAPTURAR PUNTO");
 
-void grabarRutina()
-{
-    // Por ahora reutilizamos el control manual
-    // para posicionar el brazo.
+                        if (evento.botones & MASK_B)
+                            mensaje("EVENTO: ELIMINAR PUNTO");
 
-    controlManual();
+                        if (evento.botones & MASK_X)
+                            mensaje("EVENTO: GUARDAR RUTINA");
 
-    // FUTURAS FUNCIONALIDADES:
-    // - Capturar posiciones angulares.
-    // - Guardar puntos en RAM.
-    // - Configurar tiempos de movimiento.
-    // - Configurar tiempos de espera.
-    // - Guardar la rutina en NVS.
-}
+                        if (evento.botones & MASK_Y)
+                            mensaje("EVENTO: CONFIGURAR TIEMPOS");
+                    }
 
+                    // Eventos de ejecucion.
+                    else if (modo == AUTO_EJECUCION) {
 
-// ==================================================
-// 11. MODO EJECUCION
-// ==================================================
+                        if (evento.botones & MASK_B) {
+                            mensaje("EVENTO: CANCELAR RUTINA");
+                            modo = AUTO_SELECCION;
+                        } else if (evento.botones & MASK_A) mensaje("EVENTO: INICIAR RUTINA");
+                    }
 
-void ejecutarRutina()
-{
-    // Por ahora no existe una rutina almacenada.
-    // Los joysticks permanecen deshabilitados.
+                    if (modo != modoAnterior)  habilitado = false;
+                }
+            }
 
-    Serial.println("Esperando rutina automatica");
+            // MAQUINA DE ESTADOS PRINCIPAL.
+            if (habilitado)
+            {
+                switch (modo)
+                {
+                    case MANUAL:
+                        controlManual(datos, salida);
+                        break;
 
-    // FUTURAS FUNCIONALIDADES:
-    // - Recuperar puntos almacenados.
-    // - Interpolar posiciones.
-    // - Ejecutar movimientos.
-    // - Controlar tiempos de espera.
-    // - Cancelar la rutina.
-}
+                    case AUTO_SELECCION:
+                        // Esperar seleccion del usuario.
+                        break;
 
+                    case AUTO_GRABACION:
+                        controlManual(datos, salida);
+                        // Pendiente: captura de posiciones.
+                        break;
 
-// ==================================================
-// 12. EJECUCION DE LA MAQUINA DE ESTADOS
-// ==================================================
+                    case AUTO_EJECUCION:
+                        // Pendiente: reproducir rutina.
+                        break;
+                }
+            }
+        }
 
-void ejecutarEstado()
-{
-    Serial.println("------------------------------");
+        salida.modo = modo;
+        salida.conectado = comunicacionValida;
+        salida.habilitado = habilitado;
 
-    // Ejecutar solamente la funcion correspondiente
-    // al estado actual del sistema.
-    switch (estadoActual)
-    {
-        case MANUAL:
+        xQueueOverwrite(colaEstado, &salida);
 
-            Serial.println("ESTADO: MANUAL");
-            controlManual();
-
-            break;
-
-
-        case AUTO_SELECCION:
-
-            Serial.println("ESTADO: AUTO_SELECCION");
-            Serial.println("Seleccione un submodo");
-
-            break;
-
-
-        case AUTO_GRABACION:
-
-            Serial.println("ESTADO: AUTO_GRABACION");
-            grabarRutina();
-
-            break;
-
-
-        case AUTO_EJECUCION:
-
-            Serial.println("ESTADO: AUTO_EJECUCION");
-            ejecutarRutina();
-
-            break;
+        vTaskDelay(PERIODO_CONTROL);
     }
 }
 
 
 // ==================================================
-// 13. CONFIGURACION INICIAL
+// 6. TASK SERIAL
+// ==================================================
+
+void TaskSerial(void* parametros) {
+    const char* modos[] = {
+        "MANUAL",
+        "AUTO_SELECCION",
+        "AUTO_GRABACION",
+        "AUTO_EJECUCION"
+    };
+
+    const char* servos[] = {
+        "BASE",
+        "HOMBRO",
+        "CODO",
+        "INCLINACION",
+        "ROTACION",
+        "PINZA"
+    };
+
+    for (;;)
+    {
+        EstadoControl datos = {};
+
+        if (xQueuePeek(colaEstado, &datos, 0) == pdTRUE)
+        {
+            if (xSemaphoreTake(mutexSerial, pdMS_TO_TICKS(10)) == pdTRUE)
+            {
+                Serial.println("==============================");
+
+                Serial.printf("Modo: %s\n", modos[datos.modo]);
+
+                Serial.printf("Mando: %s\n",
+                    datos.conectado ? "ACTIVO" : "SIN DATOS");
+
+                Serial.printf("Control: %s\n",
+                    datos.habilitado ? "HABILITADO" : "BLOQUEADO");
+
+                Serial.printf("LB: %d | RB: %d\n",
+                    datos.orientacion, datos.precision);
+
+                for (int i = 0; i < NUM_SERVOS; i++)
+                {
+                    Serial.printf("S%d %-12s | %+.1f%%\n",
+                        i + 1, servos[i], datos.velocidad[i]);
+                }
+
+                xSemaphoreGive(mutexSerial);
+            }
+        }
+
+        vTaskDelay(PERIODO_SERIAL);
+    }
+}
+
+
+// ==================================================
+// 7. SETUP
 // ==================================================
 
 void setup()
 {
     Serial.begin(115200);
 
-    // Configurar los eventos Bluetooth.
-    BP32.setup(&mandoConectado,
-               &mandoDesconectado);
+    // Verificar periodos validos.
+    if (!PERIODO_BT || !PERIODO_CONTROL || !PERIODO_SERIAL) {
+        Serial.println("ERROR: Periodos RTOS invalidos");
+        return;
+    }
 
-    BP32.enableVirtualDevice(false);
+    // Crear recursos de comunicacion.
+    colaMando = xQueueCreate(1, sizeof(DatosMando));
+    colaEventos = xQueueCreate(16, sizeof(EventoMando));
+    colaEstado = xQueueCreate(1, sizeof(EstadoControl));
 
-    Serial.println("==============================");
-    Serial.println("BRAZO ROBOTICO V2");
-    Serial.println("MAQUINA DE ESTADOS");
-    Serial.println("==============================");
+    mutexSerial = xSemaphoreCreateMutex();
 
-    Serial.println("Esperando mando Xbox...");
+    if (!colaMando || !colaEventos || !colaEstado || !mutexSerial) {
+        Serial.println("ERROR: Recursos insuficientes");
+        return;
+    }
+
+    // Crear tareas: funcion, nombre, pila, parametros,
+    // prioridad, identificador y nucleo.
+    BaseType_t serial = xTaskCreatePinnedToCore(
+        TaskSerial, "Serial", 4096, nullptr, 1, nullptr, 1);
+
+    BaseType_t control = xTaskCreatePinnedToCore(
+        TaskControl, "Control", 4096, nullptr, 2, nullptr, 1);
+
+    if (serial != pdPASS || control != pdPASS)
+    {
+        mensaje("ERROR: No se crearon todas las tareas");
+        return;
+    }
+
+    BaseType_t bluetooth = xTaskCreatePinnedToCore(
+        TaskBluetooth, "Bluetooth", 8192, nullptr, 2, nullptr, 1);
+
+    if (bluetooth != pdPASS)
+    {
+        mensaje("ERROR: No se creo Bluetooth");
+        return;
+    }
+
+    mensaje("BRAZO ROBOTICO - FREERTOS");
 }
 
 
 // ==================================================
-// 14. BUCLE PRINCIPAL - SUPER LOOP
+// 8. LOOP
 // ==================================================
 
 void loop()
 {
-    // Actualizar continuamente la comunicacion.
-    bool datosNuevos = BP32.update();
-
-    // Variable para controlar el tiempo de impresion.
-    static unsigned long tiempoAnterior = 0;
-
-    // Verificar que el mando este conectado.
-    if (mando != nullptr &&
-        mando->isConnected() &&
-        mando->hasData())
-    {
-        // Procesar la cruceta cuando llegan datos.
-        // No esperamos los 200 ms de impresion.
-        if (datosNuevos)
-        {
-            procesarCruceta();
-        }
-
-        // Ejecutar el estado cada 200 ms.
-        // Este intervalo es para pruebas seriales.
-        if (millis() - tiempoAnterior >= 200)
-        {
-            tiempoAnterior = millis();
-
-            ejecutarEstado();
-        }
-    }
-
-    delay(1);
+    vTaskDelay(pdMS_TO_TICKS(1000));
 }
