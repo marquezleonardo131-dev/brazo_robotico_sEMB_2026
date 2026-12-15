@@ -1,6 +1,7 @@
 
 #include <Arduino.h>
 #include "ControlBrazo.h"
+#include "Rutinas.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -73,7 +74,9 @@ void mostrarMenu()
     Serial.println("S - Mostrar posiciones");
     Serial.println("M - Mostrar menu");
     Serial.println("V - Mostrar PWM actuales");
-    
+    Serial.println("R - Iniciar / finalizar grabacion");
+    Serial.println("G - Mostrar rutina grabada");
+
     Serial.println("============================");
 }
 
@@ -230,6 +233,23 @@ void procesarTecla(char tecla)
         mostrarPosicionesPWM();
         break;
 
+        case 'r':
+        case 'R':
+        if (estaGrabando())
+        {
+            detenerGrabacion();
+        }
+        else
+        {
+            iniciarGrabacion();
+        }
+        break;
+
+        case 'g':
+        case 'G':
+        mostrarRutina();
+        break;
+
         default:
             break;
     }
@@ -327,7 +347,11 @@ void setup()
         Serial.println("ERROR AL INICIAR BRAZO");
         return;
     }
-
+    if (!iniciarRutinas())
+    {
+    Serial.println("ERROR INICIANDO RUTINAS");
+    return;
+    }
     mostrarMenu();
     mostrarPosiciones();
 
