@@ -1,190 +1,103 @@
 
 #include <Arduino.h>
-#include "ServoMG995.h"
+#include "ControlBrazo.h"
 
-// ==========================================
-// OBJETOS DE LOS SERVOMOTORES
-// ==========================================
-
-// GPIO, angulo minimo, angulo maximo,
-// angulo inicial, PWM minimo, PWM maximo
-
-ServoMG995 base   (13, 0, 120, 0, 950, 2050);
-ServoMG995 hombro (14, 0, 120, 0, 950, 2050);
-ServoMG995 codo   (25, 0, 120, 60, 950, 2050);
-ServoMG995 muneca (26, 0, 120, 60, 950, 2050);
-ServoMG995 giro   (32, 0, 120, 60, 950, 2050);
-ServoMG995 pinza  (33, 0, 120, 60, 950, 2050);
-
-// Arreglo de objetos
-ServoMG995* servos[] = {
-    &base,
-    &hombro,
-    &codo,
-    &muneca,
-    &giro,
-    &pinza
-};
-
-const char* nombres[] = {
-    "BASE",
-    "HOMBRO",
-    "CODO",
-    "MUNECA",
-    "GIRO",
-    "PINZA"
-};
-
-// ==========================================
-// LIMITES EXPERIMENTALES DE CADA SERVO
-// ==========================================
-
-const int limitesMin[] = {
-    950, 950, 950, 950, 950, 950
-};
-
-const int limitesMax[] = {
-    2050, 2050, 2050, 2050, 2050, 2050
-};
-
-// ==========================================
-// CONFIGURACION DE LA PRUEBA
-// ==========================================
-
-// 0 = BASE
-// 1 = HOMBRO
-// 2 = CODO
-// 3 = MUNECA
-// 4 = GIRO
-// 5 = PINZA
-
-const int SERVO_PRUEBA = 4;
-
-const int PASO_PWM = 5;
-const unsigned long INTERVALO = 100;
-
-const int CICLOS_MAXIMOS = 2;
-
-int pulso = 1500;
-int direccion = 1;
-int ciclos = 0;
-
-bool pruebaActiva = false;
-
-unsigned long tiempoAnterior = 0;
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 // ==========================================
 // SIMULACION DEL JOYSTICK
 // ==========================================
 
-void simularJoystick()
+void tareaJoystickSimulado(void* parametro)
 {
-    if (!pruebaActiva)
-        return;
+    vTaskDelay(pdMS_TO_TICKS(3000));
 
-    unsigned long tiempoActual = millis();
+    Serial.println("PRUEBA BASE");
+    enviarAngulo(BASE, 65);
 
-    if (tiempoActual - tiempoAnterior < INTERVALO)
-        return;
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
-    tiempoAnterior = tiempoActual;
+    Serial.println("PRUEBA HOMBRO");
+    enviarAngulo(HOMBRO, 65);
 
-    int minimo = limitesMin[SERVO_PRUEBA];
-    int maximo = limitesMax[SERVO_PRUEBA];
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
-    pulso += PASO_PWM * direccion;
+    Serial.println("PRUEBA CODO");
+    enviarAngulo(CODO, 55);
 
-    if (pulso >= maximo)
-    {
-        pulso = maximo;
-        direccion = -1;
-    }
-    else if (pulso <= minimo)
-    {
-        pulso = minimo;
-        direccion = 1;
-        ciclos++;
-    }
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
-    servos[SERVO_PRUEBA]->moverPWM(pulso);
+    Serial.println("PRUEBA MUNECA");
+    enviarAngulo(MUNECA, 65);
 
-    Serial.printf(
-        "%lu ms | %s | "
-        "PWM: %d us | "
-        "Angulo estimado: %d grados | "
-        "Ciclos: %d\n",
-        tiempoActual,
-        nombres[SERVO_PRUEBA],
-        servos[SERVO_PRUEBA]->obtenerPWM(),
-        servos[SERVO_PRUEBA]->obtenerAngulo(),
-        ciclos
-    );
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
-    // Finalizar automaticamente la prueba
-    if (ciclos >= CICLOS_MAXIMOS &&
-        direccion == 1 &&
-        pulso >= 1500)
-    {
-        servos[SERVO_PRUEBA]->moverPWM(1500);
+    Serial.println("PRUEBA GIRO");
+    enviarAngulo(GIRO, 55);
 
-        pruebaActiva = false;
+    vTaskDelay(pdMS_TO_TICKS(2000));
 
-        Serial.println("PRUEBA FINALIZADA");
-        Serial.println("Servo en posicion central");
-    }
+    Serial.println("PRUEBA PINZA");
+    enviarAngulo(PINZA, 65);
+
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    Serial.println("REGRESANDO A HOME");
+
+    enviarAngulo(BASE, 60);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    enviarAngulo(HOMBRO, 60);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    enviarAngulo(CODO, 60);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    enviarAngulo(MUNECA, 60);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    enviarAngulo(GIRO, 60);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    enviarAngulo(PINZA, 60);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    Serial.println("PRUEBA FINALIZADA");
+    Serial.println("MANTENIENDO POSICION");
+
+    // Eliminar solamente la tarea de prueba
+    vTaskDelete(nullptr);
 }
-
-// ==========================================
-// CONFIGURACION INICIAL
-// ==========================================
 
 void setup()
 {
     Serial.begin(115200);
 
-    Serial.println("============================");
-    Serial.println("BRAZO ROBOTICO");
-    Serial.println("CARACTERIZACION INDIVIDUAL");
-    Serial.println("============================");
+    Serial.println("========================");
+    Serial.println("BRAZO ROBOTICO FREERTOS");
+    Serial.println("========================");
 
-    Serial.printf(
-        "Servo seleccionado: %s\n",
-        nombres[SERVO_PRUEBA]
-    );
-
-    Serial.printf(
-        "PWM minimo: %d us\n",
-        limitesMin[SERVO_PRUEBA]
-    );
-
-    Serial.printf(
-        "PWM maximo: %d us\n",
-        limitesMax[SERVO_PRUEBA]
-    );
-
-    servos[SERVO_PRUEBA]->iniciar();
-
-    if (!servos[SERVO_PRUEBA]->estaActivo())
+    if (!iniciarBrazo())
     {
-        Serial.println("ERROR AL INICIAR SERVO");
+        Serial.println("ERROR AL INICIAR BRAZO");
         return;
     }
 
-    servos[SERVO_PRUEBA]->moverPWM(1500);
-
-    Serial.println("Iniciando en 3 segundos...");
-
-    delay(3000);
-
-    tiempoAnterior = millis();
-    pruebaActiva = true;
+    if (xTaskCreate(
+        tareaJoystickSimulado,
+        "JOYSTICK_SIM",
+        4096,
+        nullptr,
+        1,
+        nullptr
+    ) != pdPASS)
+    {
+        Serial.println("ERROR CREANDO PRUEBA");
+    }
 }
-
-// ==========================================
-// PROGRAMA PRINCIPAL
-// ==========================================
 
 void loop()
 {
-    simularJoystick();
+    vTaskDelay(pdMS_TO_TICKS(1000));
 }
