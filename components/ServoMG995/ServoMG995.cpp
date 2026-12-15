@@ -89,14 +89,25 @@ bool ServoMG995::configurarTimer()
     configuracion.freq_hz = FRECUENCIA_PWM;
     configuracion.clk_cfg = LEDC_AUTO_CLK;
 
-    esp_err_t resultado = ledc_timer_config(
-        &configuracion
-    );
+    esp_err_t resultado = ledc_timer_config(&configuracion);
 
     if (resultado != ESP_OK)
     {
         Serial.printf(
-            "ERROR TIMER LEDC: %s\n",
+            "ERROR CONFIGURANDO TIMER LEDC: %s\n",
+            esp_err_to_name(resultado)
+        );
+
+        return false;
+    }
+
+    // Inicializar servicio requerido para actualizar PWM
+    resultado = ledc_fade_func_install(0);
+
+    if (resultado != ESP_OK)
+    {
+        Serial.printf(
+            "ERROR INICIANDO SERVICIO LEDC: %s\n",
             esp_err_to_name(resultado)
         );
 
@@ -106,6 +117,7 @@ bool ServoMG995::configurarTimer()
     timerInicializado = true;
 
     Serial.println("TIMER LEDC INICIALIZADO");
+    Serial.println("SERVICIO LEDC FADE INICIALIZADO");
 
     return true;
 }
