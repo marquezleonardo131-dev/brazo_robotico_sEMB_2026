@@ -15,19 +15,29 @@ enum Articulacion : uint8_t
     TOTAL_SERVOS
 };
 
-// Inicializar servos, colas y tareas
+// Inicializar el brazo
 bool iniciarBrazo();
 
-// Recibir una posicion angular
+// Control mediante angulos
 bool enviarAngulo(
     Articulacion servo,
     int angulo
 );
 
-// Recibir directamente un ancho de pulso
+// Control mediante PWM
 bool enviarPWM(
     Articulacion servo,
     int pulso
+);
+
+// Consultar PWM individual
+int obtenerPWMActual(
+    Articulacion servo
+);
+
+// Consultar PWM de los seis servos
+bool obtenerPosicionesPWM(
+    uint16_t posiciones[TOTAL_SERVOS]
 );
 
 #endif

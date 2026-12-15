@@ -72,7 +72,8 @@ void mostrarMenu()
     Serial.println("H - HOME del servo seleccionado");
     Serial.println("S - Mostrar posiciones");
     Serial.println("M - Mostrar menu");
-
+    Serial.println("V - Mostrar PWM actuales");
+    
     Serial.println("============================");
 }
 
@@ -149,6 +150,33 @@ void regresarHome()
     }
 }
 
+void mostrarPosicionesPWM()
+{
+    uint16_t pwm[TOTAL_SERVOS];
+
+    if (!obtenerPosicionesPWM(pwm))
+    {
+        Serial.println("ERROR LEYENDO PWM");
+        return;
+    }
+
+    Serial.println();
+    Serial.println("========================");
+    Serial.println("PWM ACTUALES DEL BRAZO");
+    Serial.println("========================");
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        Serial.printf(
+            "%s | PWM: %u us\n",
+            nombres[i],
+            static_cast<unsigned>(pwm[i])
+        );
+    }
+
+    Serial.println("========================");
+}
+
 // ==========================================
 // PROCESAR TECLAS
 // ==========================================
@@ -196,6 +224,11 @@ void procesarTecla(char tecla)
         case 'M':
             mostrarMenu();
             break;
+
+        case 'v':
+        case 'V':
+        mostrarPosicionesPWM();
+        break;
 
         default:
             break;

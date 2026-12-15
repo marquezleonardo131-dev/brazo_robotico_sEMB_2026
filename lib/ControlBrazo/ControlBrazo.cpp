@@ -91,6 +91,29 @@ static DatosServo datos[TOTAL_SERVOS] = {
 static bool brazoIniciado = false;
 
 // ==========================================
+// REGISTRO SINCRONIZADO DE POSICIONES PWM
+// ==========================================
+
+static uint16_t posicionesPWM[TOTAL_SERVOS] = {
+    0, 0, 0, 0, 0, 0
+};
+
+static portMUX_TYPE mutexPosiciones =
+    portMUX_INITIALIZER_UNLOCKED;
+
+static void actualizarPWM(
+    int indice,
+    uint16_t pulso
+)
+{
+    portENTER_CRITICAL(&mutexPosiciones);
+
+    posicionesPWM[indice] = pulso;
+
+    portEXIT_CRITICAL(&mutexPosiciones);
+}
+
+// ==========================================
 // CONVERSION DE COMANDOS
 // ==========================================
 
@@ -141,8 +164,12 @@ static void tareaServo(void* parametro)
 
     ComandoServo comando;
 
+    int indice = static_cast<int>(d - datos);
+
     int actual = d->servo->obtenerPWM();
     int objetivo = actual;
+
+    actualizarPWM(indice, actual);
 
     for (;;)
     {
@@ -197,7 +224,9 @@ static void tareaServo(void* parametro)
             d->servo->moverPWM(actual);
 
             actual = d->servo->obtenerPWM();
-
+            
+            actualizarPWM(indice, actual);
+            
             vTaskDelayUntil(
                 &tiempoAnterior,
                 pdMS_TO_TICKS(INTERVALO_MS)
@@ -251,6 +280,11 @@ bool iniciarBrazo()
 
             return false;
         }
+
+        actualizarPWM(
+        i,
+        datos[i].servo->obtenerPWM()
+        );
 
         BaseType_t resultado = xTaskCreate(
             tareaServo,
@@ -331,4 +365,51 @@ bool enviarPWM(
         datos[servo].cola,
         &comando
     ) == pdPASS;
+}
+
+// ==========================================
+// CONSULTAR PWM DE UN SERVOMOTOR
+// ==========================================
+
+int obtenerPWMActual(Articulacion servo)
+{
+    if (!brazoIniciado ||
+        servo >= TOTAL_SERVOS)
+    {
+        return -1;
+    }
+
+    portENTER_CRITICAL(&mutexPosiciones);
+
+    int pulso = posicionesPWM[servo];
+
+    portEXIT_CRITICAL(&mutexPosiciones);
+
+    return pulso;
+}
+
+// ==========================================
+// CONSULTAR PWM DE TODOS LOS SERVOMOTORES
+// ==========================================
+
+bool obtenerPosicionesPWM(
+    uint16_t posiciones[TOTAL_SERVOS]
+)
+{
+    if (!brazoIniciado ||
+        posiciones == nullptr)
+    {
+        return false;
+    }
+
+    portENTER_CRITICAL(&mutexPosiciones);
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        posiciones[i] = posicionesPWM[i];
+    }
+
+    portEXIT_CRITICAL(&mutexPosiciones);
+
+    return true;
 }
