@@ -1,7 +1,6 @@
 
 #include "ServoMG995.h"
 
-// Constructor
 ServoMG995::ServoMG995(
     uint8_t pin,
     int anguloMin,
@@ -9,12 +8,18 @@ ServoMG995::ServoMG995(
     int anguloInicial,
     int pulsoMin,
     int pulsoMax
-) {
+)
+{
     this->pin = pin;
 
-    this->anguloMin = constrain(anguloMin, 0, 180);
+    this->anguloMin = constrain(
+        anguloMin, 0, RANGO_MAXIMO
+    );
+
     this->anguloMax = constrain(
-        anguloMax, this->anguloMin, 180
+        anguloMax,
+        this->anguloMin,
+        RANGO_MAXIMO
     );
 
     this->pulsoMin = pulsoMin;
@@ -25,72 +30,118 @@ ServoMG995::ServoMG995(
         this->anguloMin,
         this->anguloMax
     );
+
+    this->pulsoActual = map(
+        anguloActual,
+        0,
+        RANGO_MAXIMO,
+        pulsoMin,
+        pulsoMax
+    );
 }
 
-// Inicializacion del servo
-void ServoMG995::iniciar() {
+void ServoMG995::iniciar()
+{
+    if (activo)
+        return;
 
     servo.setPeriodHertz(50);
 
     servo.attach(pin, pulsoMin, pulsoMax);
 
-    moverGrados(anguloActual);
+    activo = servo.attached();
+
+    if (activo)
+        moverPWM(pulsoActual);
 }
 
-// Movimiento mediante grados
-void ServoMG995::moverGrados(int grados) {
+void ServoMG995::detener()
+{
+    if (activo)
+    {
+        servo.detach();
+        activo = false;
+    }
+}
 
-    anguloActual = constrain(
-        grados,
+void ServoMG995::moverGrados(int angulo)
+{
+    if (!activo)
+        return;
+
+    angulo = constrain(
+        angulo,
         anguloMin,
         anguloMax
     );
 
-    int pwm = map(
-        anguloActual,
-        0, 180,
-        pulsoMin, pulsoMax
-    );
-
-    servo.writeMicroseconds(pwm);
-}
-
-// Movimiento mediante PWM
-void ServoMG995::moverPWM(int microsegundos) {
-
-    microsegundos = constrain(
-        microsegundos,
+    int pulso = map(
+        angulo,
+        0,
+        RANGO_MAXIMO,
         pulsoMin,
         pulsoMax
     );
 
-    int grados = map(
-        microsegundos,
-        pulsoMin, pulsoMax,
-        0, 180
+    moverPWM(pulso);
+}
+
+void ServoMG995::moverPWM(int pulso)
+{
+    if (!activo)
+        return;
+
+    int limiteMin = map(
+        anguloMin,
+        0,
+        RANGO_MAXIMO,
+        pulsoMin,
+        pulsoMax
     );
 
-    moverGrados(grados);
+    int limiteMax = map(
+        anguloMax,
+        0,
+        RANGO_MAXIMO,
+        pulsoMin,
+        pulsoMax
+    );
+
+    pulsoActual = constrain(
+        pulso,
+        limiteMin,
+        limiteMax
+    );
+
+    // Control directo mediante PWM
+    servo.writeMicroseconds(pulsoActual);
+
+    // Estimacion angular
+    anguloActual = map(
+        pulsoActual,
+        pulsoMin,
+        pulsoMax,
+        0,
+        RANGO_MAXIMO
+    );
 }
 
-// Movimiento relativo
-void ServoMG995::incrementar(int grados) {
-
-    moverGrados(anguloActual + grados);
+void ServoMG995::incrementar(int incremento)
+{
+    moverGrados(anguloActual + incremento);
 }
 
-// Obtener posicion ordenada
-int ServoMG995::obtenerAngulo() {
-
+int ServoMG995::obtenerAngulo()
+{
     return anguloActual;
 }
 
-// Obtener PWM ordenado
-int ServoMG995::obtenerPWM() {
+int ServoMG995::obtenerPWM()
+{
+    return pulsoActual;
+}
 
-    return map(
-        anguloActual,
-        0, 180,
-        pulsoMin, pulsoMax
-    );
+bool ServoMG995::estaActivo()
+{
+    return activo;
 }
