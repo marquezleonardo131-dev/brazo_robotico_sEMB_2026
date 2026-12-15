@@ -794,8 +794,10 @@ bool cargarRutinaNVS()
 
         for (int j = 0; j < TOTAL_SERVOS; j++)
         {
+            int pwmMaximo = (j == PINZA) ? 1591 : 2050;
+
             if (rutina[i].pwm[j] < 950 ||
-                rutina[i].pwm[j] > 2050)
+                rutina[i].pwm[j] > pwmMaximo)
             {
                 valida = false;
             }

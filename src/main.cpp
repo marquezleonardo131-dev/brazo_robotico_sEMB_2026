@@ -30,7 +30,7 @@ const int limitesMin[TOTAL_SERVOS] = {
 };
 
 const int limitesMax[TOTAL_SERVOS] = {
-    120, 120, 120, 120, 120, 120
+    120, 120, 120, 120, 120, 70
 };
 
 // Posiciones solicitadas

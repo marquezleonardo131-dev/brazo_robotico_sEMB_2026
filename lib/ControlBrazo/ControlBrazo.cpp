@@ -41,9 +41,7 @@ ServoMG995 giro(
     32, 0, 120, POS_GIRO, 950, 2050
 );
 
-ServoMG995 pinza(
-    33, 0, 120, POS_PINZA, 950, 2050
-);
+ServoMG995 pinza(33, 0, 70, POS_PINZA, 950, 2050);
 
 // ==========================================
 // CONFIGURACION DE LAS TAREAS
@@ -85,7 +83,7 @@ static DatosServo datos[TOTAL_SERVOS] = {
     {&codo,   "CODO",   0, 120, 950, 2050, nullptr, nullptr},
     {&muneca, "MUNECA", 0, 120, 950, 2050, nullptr, nullptr},
     {&giro,   "GIRO",   0, 120, 950, 2050, nullptr, nullptr},
-    {&pinza,  "PINZA",  0, 120, 950, 2050, nullptr, nullptr}
+    {&pinza, "PINZA", 0, 70, 950, 1591, nullptr, nullptr}
 };
 
 static bool brazoIniciado = false;
@@ -122,16 +120,6 @@ static int obtenerObjetivo(
     ComandoServo comando
 )
 {
-    int minimo = map(
-        d->anguloMin, 0, 120,
-        d->pwmMin, d->pwmMax
-    );
-
-    int maximo = map(
-        d->anguloMax, 0, 120,
-        d->pwmMin, d->pwmMax
-    );
-
     if (comando.tipo == COMANDO_ANGULO)
     {
         int angulo = constrain(
@@ -140,16 +128,24 @@ static int obtenerObjetivo(
             d->anguloMax
         );
 
-        return map(
-            angulo, 0, 120,
-            d->pwmMin, d->pwmMax
+        // Mantener la escala original del servo
+        int pulso = map(
+            angulo,
+            0, 120,
+            950, 2050
+        );
+
+        return constrain(
+            pulso,
+            d->pwmMin,
+            d->pwmMax
         );
     }
 
     return constrain(
         comando.valor,
-        minimo,
-        maximo
+        d->pwmMin,
+        d->pwmMax
     );
 }
 
@@ -226,7 +222,7 @@ static void tareaServo(void* parametro)
             actual = d->servo->obtenerPWM();
             
             actualizarPWM(indice, actual);
-            
+
             vTaskDelayUntil(
                 &tiempoAnterior,
                 pdMS_TO_TICKS(INTERVALO_MS)
