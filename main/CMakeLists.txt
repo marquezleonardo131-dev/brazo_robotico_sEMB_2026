@@ -9,6 +9,9 @@ set(requires
     "arduino"
     "btstack"
     "ESP32Servo"
+    "ServoMG995"
+    "ControlBrazo"
+    "Rutinas"
 )
 
 idf_component_register(
