@@ -10,19 +10,31 @@
 // ==========================================
 
 static constexpr uint32_t INTERVALO_GRABACION = 100;
+static constexpr uint32_t INTERVALO_TAREA = 20;
 static constexpr uint32_t DURACION_MAXIMA = 60000;
 static constexpr uint32_t MAX_MOVIMIENTOS = 602;
 
+static constexpr uint32_t TIEMPO_MAX_PREPARACION = 15000;
+
 // ==========================================
-// VARIABLES DE GRABACION
+// VARIABLES
 // ==========================================
 
 static Movimiento rutina[MAX_MOVIMIENTOS];
 
 static uint32_t cantidadMovimientos = 0;
+
 static uint32_t tiempoInicio = 0;
+static uint32_t ultimaMuestra = 0;
+
+static uint32_t tiempoReproduccion = 0;
+static uint32_t tiempoPreparacion = 0;
+
+static uint32_t indiceReproduccion = 0;
 
 static bool grabando = false;
+static bool reproduciendo = false;
+static bool preparando = false;
 
 static TaskHandle_t handleRutinas = nullptr;
 static SemaphoreHandle_t mutexRutinas = nullptr;
@@ -31,7 +43,6 @@ static SemaphoreHandle_t mutexRutinas = nullptr;
 // REGISTRAR MOVIMIENTO
 // ==========================================
 
-// Debe llamarse con el mutex adquirido
 static bool registrarMovimiento()
 {
     if (cantidadMovimientos >= MAX_MOVIMIENTOS)
@@ -52,7 +63,219 @@ static bool registrarMovimiento()
 }
 
 // ==========================================
-// TAREA DE GRABACION
+// ENVIAR POSTURA A LOS SEIS SERVOS
+// ==========================================
+
+static bool enviarPostura(const Movimiento& movimiento)
+{
+    bool resultado = true;
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        if (!enviarPWM(
+            static_cast<Articulacion>(i),
+            movimiento.pwm[i]
+        ))
+        {
+            resultado = false;
+        }
+    }
+
+    return resultado;
+}
+
+// ==========================================
+// COMPROBAR POSTURA SOLICITADA
+// ==========================================
+
+static bool posturaAlcanzada(
+    const Movimiento& movimiento
+)
+{
+    uint16_t actuales[TOTAL_SERVOS];
+
+    if (!obtenerPosicionesPWM(actuales))
+        return false;
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        if (actuales[i] != movimiento.pwm[i])
+            return false;
+    }
+
+    return true;
+}
+
+// ==========================================
+// SOLICITAR MANTENER POSICION ACTUAL
+// ==========================================
+
+static void mantenerPosicion()
+{
+    uint16_t actuales[TOTAL_SERVOS];
+
+    if (!obtenerPosicionesPWM(actuales))
+        return;
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        enviarPWM(
+            static_cast<Articulacion>(i),
+            actuales[i]
+        );
+    }
+}
+
+// ==========================================
+// PROCESAR GRABACION
+// ==========================================
+
+static void procesarGrabacion()
+{
+    uint32_t ahora = millis();
+
+    if (ahora - ultimaMuestra < INTERVALO_GRABACION)
+        return;
+
+    ultimaMuestra = ahora;
+
+    if (!registrarMovimiento() ||
+        ahora - tiempoInicio >= DURACION_MAXIMA ||
+        cantidadMovimientos >= MAX_MOVIMIENTOS)
+    {
+        grabando = false;
+
+        Serial.println("GRABACION FINALIZADA");
+
+        Serial.printf(
+            "Registros: %lu\n",
+            static_cast<unsigned long>(
+                cantidadMovimientos
+            )
+        );
+    }
+}
+
+// ==========================================
+// PROCESAR REPRODUCCION
+// ==========================================
+
+static void procesarReproduccion()
+{
+    // Primero regresar a la postura inicial
+    if (preparando)
+    {
+        if (posturaAlcanzada(rutina[0]))
+        {
+            preparando = false;
+
+            tiempoReproduccion = millis();
+
+            indiceReproduccion = 1;
+
+            Serial.println("POSTURA INICIAL ALCANZADA");
+            Serial.println("REPRODUCCION INICIADA");
+        }
+        else if (
+            millis() - tiempoPreparacion >=
+            TIEMPO_MAX_PREPARACION
+        )
+        {
+            mantenerPosicion();
+
+            preparando = false;
+            reproduciendo = false;
+
+            Serial.println(
+                "ERROR: POSTURA INICIAL NO ALCANZADA"
+            );
+        }
+
+        return;
+    }
+
+    uint32_t transcurrido =
+        millis() - tiempoReproduccion;
+
+    // Buscar la ultima muestra correspondiente
+    // al tiempo actual de reproduccion
+
+    uint32_t siguiente = indiceReproduccion;
+
+    while (
+        siguiente < cantidadMovimientos &&
+        transcurrido >= rutina[siguiente].tiempo
+    )
+    {
+        siguiente++;
+    }
+
+    if (siguiente > indiceReproduccion)
+    {
+        uint32_t indice = siguiente - 1;
+
+        if (!enviarPostura(rutina[indice]))
+        {
+            mantenerPosicion();
+
+            reproduciendo = false;
+
+            Serial.println(
+                "ERROR ENVIANDO POSTURA"
+            );
+
+            return;
+        }
+
+        indiceReproduccion = siguiente;
+
+        Serial.printf(
+            "REPRODUCIENDO | %lu / %lu | %lu ms\n",
+            static_cast<unsigned long>(
+                indiceReproduccion
+            ),
+            static_cast<unsigned long>(
+                cantidadMovimientos
+            ),
+            static_cast<unsigned long>(
+                transcurrido
+            )
+        );
+    }
+
+    // Esperar a que termine el ultimo movimiento
+    if (indiceReproduccion >= cantidadMovimientos)
+    {
+        const Movimiento& ultimo =
+            rutina[cantidadMovimientos - 1];
+
+        if (posturaAlcanzada(ultimo))
+        {
+            reproduciendo = false;
+
+            Serial.println("========================");
+            Serial.println("REPRODUCCION FINALIZADA");
+            Serial.println("MANTENIENDO POSICION");
+            Serial.println("========================");
+        }
+        else if (
+            transcurrido >
+            ultimo.tiempo + TIEMPO_MAX_PREPARACION
+        )
+        {
+            mantenerPosicion();
+
+            reproduciendo = false;
+
+            Serial.println(
+                "ERROR: POSTURA FINAL NO ALCANZADA"
+            );
+        }
+    }
+}
+
+// ==========================================
+// TAREA FREERTOS DE RUTINAS
 // ==========================================
 
 static void tareaRutinas(void* parametro)
@@ -63,7 +286,7 @@ static void tareaRutinas(void* parametro)
     {
         vTaskDelayUntil(
             &tiempoAnterior,
-            pdMS_TO_TICKS(INTERVALO_GRABACION)
+            pdMS_TO_TICKS(INTERVALO_TAREA)
         );
 
         xSemaphoreTake(
@@ -71,32 +294,16 @@ static void tareaRutinas(void* parametro)
             portMAX_DELAY
         );
 
-        bool finalizada = false;
-        uint32_t total = 0;
-
         if (grabando)
         {
-            if (!registrarMovimiento() ||
-                millis() - tiempoInicio >= DURACION_MAXIMA ||
-                cantidadMovimientos >= MAX_MOVIMIENTOS)
-            {
-                grabando = false;
-                finalizada = true;
-                total = cantidadMovimientos;
-            }
+            procesarGrabacion();
+        }
+        else if (reproduciendo)
+        {
+            procesarReproduccion();
         }
 
         xSemaphoreGive(mutexRutinas);
-
-        if (finalizada)
-        {
-            Serial.println("GRABACION FINALIZADA");
-
-            Serial.printf(
-                "Registros almacenados: %lu\n",
-                static_cast<unsigned long>(total)
-            );
-        }
     }
 }
 
@@ -126,6 +333,7 @@ bool iniciarRutinas()
     if (resultado != pdPASS)
     {
         vSemaphoreDelete(mutexRutinas);
+
         mutexRutinas = nullptr;
         handleRutinas = nullptr;
 
@@ -148,16 +356,17 @@ bool iniciarGrabacion()
 
     xSemaphoreTake(mutexRutinas, portMAX_DELAY);
 
-    if (grabando)
+    if (grabando || reproduciendo)
     {
         xSemaphoreGive(mutexRutinas);
         return false;
     }
 
     cantidadMovimientos = 0;
-    tiempoInicio = millis();
 
-    // Guardar la postura inicial
+    tiempoInicio = millis();
+    ultimaMuestra = tiempoInicio;
+
     grabando = registrarMovimiento();
 
     bool resultado = grabando;
@@ -168,7 +377,6 @@ bool iniciarGrabacion()
     {
         Serial.println("========================");
         Serial.println("GRABACION INICIADA");
-        Serial.println("Mueve el brazo normalmente");
         Serial.println("Presiona R para finalizar");
         Serial.println("========================");
     }
@@ -193,7 +401,6 @@ bool detenerGrabacion()
         return false;
     }
 
-    // Guardar la ultima postura
     registrarMovimiento();
 
     grabando = false;
@@ -209,7 +416,7 @@ bool detenerGrabacion()
     Serial.println("GRABACION FINALIZADA");
 
     Serial.printf(
-        "Movimientos registrados: %lu\n",
+        "Registros: %lu\n",
         static_cast<unsigned long>(total)
     );
 
@@ -219,7 +426,7 @@ bool detenerGrabacion()
     );
 
     Serial.printf(
-        "Memoria utilizada: %u bytes\n",
+        "Memoria: %u bytes\n",
         static_cast<unsigned>(
             total * sizeof(Movimiento)
         )
@@ -232,7 +439,91 @@ bool detenerGrabacion()
 }
 
 // ==========================================
-// CONSULTAR ESTADO
+// INICIAR REPRODUCCION
+// ==========================================
+
+bool reproducirRutina()
+{
+    if (mutexRutinas == nullptr)
+        return false;
+
+    xSemaphoreTake(mutexRutinas, portMAX_DELAY);
+
+    if (grabando ||
+        reproduciendo ||
+        cantidadMovimientos < 2)
+    {
+        xSemaphoreGive(mutexRutinas);
+
+        Serial.println(
+            "NO SE PUEDE REPRODUCIR LA RUTINA"
+        );
+
+        return false;
+    }
+
+    reproduciendo = true;
+    preparando = true;
+
+    indiceReproduccion = 0;
+
+    tiempoPreparacion = millis();
+
+    bool resultado = enviarPostura(rutina[0]);
+
+    if (!resultado)
+    {
+        mantenerPosicion();
+
+        reproduciendo = false;
+        preparando = false;
+    }
+
+    xSemaphoreGive(mutexRutinas);
+
+    if (resultado)
+    {
+        Serial.println("========================");
+        Serial.println("PREPARANDO REPRODUCCION");
+        Serial.println("Regresando a postura inicial");
+        Serial.println("Presiona X para cancelar");
+        Serial.println("========================");
+    }
+
+    return resultado;
+}
+
+// ==========================================
+// CANCELAR REPRODUCCION
+// ==========================================
+
+bool cancelarReproduccion()
+{
+    if (mutexRutinas == nullptr)
+        return false;
+
+    xSemaphoreTake(mutexRutinas, portMAX_DELAY);
+
+    if (!reproduciendo)
+    {
+        xSemaphoreGive(mutexRutinas);
+        return false;
+    }
+
+    reproduciendo = false;
+    preparando = false;
+
+    mantenerPosicion();
+
+    xSemaphoreGive(mutexRutinas);
+
+    Serial.println("REPRODUCCION CANCELADA");
+
+    return true;
+}
+
+// ==========================================
+// CONSULTAR ESTADOS
 // ==========================================
 
 bool estaGrabando()
@@ -249,8 +540,22 @@ bool estaGrabando()
     return estado;
 }
 
+bool estaReproduciendo()
+{
+    if (mutexRutinas == nullptr)
+        return false;
+
+    xSemaphoreTake(mutexRutinas, portMAX_DELAY);
+
+    bool estado = reproduciendo;
+
+    xSemaphoreGive(mutexRutinas);
+
+    return estado;
+}
+
 // ==========================================
-// MOSTRAR RUTINA REGISTRADA
+// MOSTRAR RUTINA
 // ==========================================
 
 void mostrarRutina()
@@ -260,13 +565,11 @@ void mostrarRutina()
 
     xSemaphoreTake(mutexRutinas, portMAX_DELAY);
 
-    if (grabando)
+    if (grabando || reproduciendo)
     {
         xSemaphoreGive(mutexRutinas);
 
-        Serial.println(
-            "Finaliza la grabacion primero"
-        );
+        Serial.println("MODULO OCUPADO");
 
         return;
     }
@@ -280,8 +583,8 @@ void mostrarRutina()
         return;
     }
 
-    Serial.println();
     Serial.println("RUTINA REGISTRADA");
+
     Serial.println(
         "Tiempo(ms),Base,Hombro,Codo,Muneca,Giro,Pinza"
     );
@@ -290,7 +593,9 @@ void mostrarRutina()
     {
         Serial.printf(
             "%lu,%u,%u,%u,%u,%u,%u\n",
-            static_cast<unsigned long>(rutina[i].tiempo),
+            static_cast<unsigned long>(
+                rutina[i].tiempo
+            ),
             static_cast<unsigned>(rutina[i].pwm[0]),
             static_cast<unsigned>(rutina[i].pwm[1]),
             static_cast<unsigned>(rutina[i].pwm[2]),

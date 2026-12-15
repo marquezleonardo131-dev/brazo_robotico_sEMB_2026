@@ -5,24 +5,26 @@
 #include <Arduino.h>
 #include "ControlBrazo.h"
 
-// Estructura de cada movimiento registrado
 struct Movimiento
 {
     uint32_t tiempo;
     uint16_t pwm[TOTAL_SERVOS];
 };
 
-// Inicializar modulo de rutinas
+// Inicializacion
 bool iniciarRutinas();
 
-// Control de grabacion
+// Grabacion
 bool iniciarGrabacion();
 bool detenerGrabacion();
-
-// Consultar estado
 bool estaGrabando();
 
-// Mostrar informacion de la rutina
+// Reproduccion
+bool reproducirRutina();
+bool cancelarReproduccion();
+bool estaReproduciendo();
+
+// Consultar rutina
 void mostrarRutina();
 
 #endif

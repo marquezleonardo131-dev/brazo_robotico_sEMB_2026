@@ -6,6 +6,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+void sincronizarPosiciones();
+
 // ==========================================
 // CONFIGURACION DEL CONTROL MANUAL
 // ==========================================
@@ -76,6 +78,8 @@ void mostrarMenu()
     Serial.println("V - Mostrar PWM actuales");
     Serial.println("R - Iniciar / finalizar grabacion");
     Serial.println("G - Mostrar rutina grabada");
+    Serial.println("P - Reproducir rutina");
+    Serial.println("X - Cancelar reproduccion");
 
     Serial.println("============================");
 }
@@ -106,6 +110,11 @@ void mostrarPosiciones()
 
 void moverSeleccionado(int incremento)
 {
+    if (estaReproduciendo())
+    {
+    Serial.println("REPRODUCCION EN CURSO");
+    return;
+    }
     int indice = static_cast<int>(seleccionado);
 
     int objetivo = constrain(
@@ -250,11 +259,42 @@ void procesarTecla(char tecla)
         mostrarRutina();
         break;
 
+        case 'p':
+        case 'P':
+        reproducirRutina();
+        break;
+
+        case 'x':
+        case 'X':
+        if (cancelarReproduccion())
+        {
+        sincronizarPosiciones();
+        }
+        break;
+
         default:
             break;
     }
 }
 
+void sincronizarPosiciones()
+{
+    uint16_t pwm[TOTAL_SERVOS];
+
+    if (!obtenerPosicionesPWM(pwm))
+        return;
+
+    for (int i = 0; i < TOTAL_SERVOS; i++)
+    {
+        posiciones[i] = constrain(
+            ((int)pwm[i] - 950) * 120 + 550,
+            0,
+            132000
+        ) / 1100;
+    }
+
+    Serial.println("POSICIONES SINCRONIZADAS");
+}
 // ==========================================
 // TAREA DE RECEPCION DEL TECLADO
 // ==========================================
@@ -264,9 +304,18 @@ void tareaTeclado(void* parametro)
     int estado = 0;
 
     unsigned long ultimoCaracter = 0;
+    bool reproduccionAnterior = false;
 
     for (;;)
     {
+        bool reproduccionActual = estaReproduciendo();
+
+    if (reproduccionAnterior && !reproduccionActual)
+    {
+    sincronizarPosiciones();
+    }
+
+    reproduccionAnterior = reproduccionActual;
         // Reiniciar secuencia incompleta
         if (estado != 0 &&
             millis() - ultimoCaracter > 200)
